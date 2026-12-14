@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fuel route plan</title>
+  {% if plan %}<link rel="stylesheet" href="{{ leaflet.css_url }}"{% if leaflet.css_integrity %} integrity="{{ leaflet.css_integrity }}" crossorigin="anonymous"{% endif %}>{% endif %}
+  <style {% csp_nonce_attr %}>
+    html, body { height: 100%; margin: 0; font: 14px/1.45 system-ui, sans-serif; color: #1f2933; }
+    body { display: flex; }
+    aside { width: 340px; overflow-y: auto; padding: 16px; box-sizing: border-box; border-right: 1px solid #d9dee3; }
+    #map { flex: 1; }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 16px; }
+    dt { color: #616e7c; }
+    dd { margin: 0; font-weight: 600; }
+    ol { padding-left: 20px; margin: 0; }
+    li { margin-bottom: 12px; }
+    .muted { color: #616e7c; }
+    .error { margin: auto; max-width: 480px; padding: 24px; }
+    @media (max-width: 700px) { body { flex-direction: column; } aside { width: 100%; max-height: 45%; border-right: 0; } }
+  </style>
+</head>
+<body>
+{% if error %}
+  <main class="error">
+    <h1>Route could not be planned</h1>
+    <p>{{ error }}</p>
+  </main>
+{% else %}
+  <aside>
+    <h1>{{ plan.start.name }} &rarr; {{ plan.finish.name }}</h1>
+    <dl>
+      <dt>Distance</dt><dd>{{ plan.distance_miles }} mi</dd>
+      <dt>Driving time</dt><dd>{{ plan.duration_hours }} h</dd>
+      <dt>Fuel bought</dt><dd>{{ plan.total_gallons_purchased }} gal</dd>
+      <dt>Total fuel cost</dt><dd>${{ plan.total_fuel_cost }}</dd>
+    </dl>
+    {% if plan.fuel_stops %}
+    <ol>
+      {% for stop in plan.fuel_stops %}
+      <li>
+        <strong>{{ stop.name }}</strong><br>
+        {{ stop.address }}, {{ stop.city }}, {{ stop.state }}<br>
+        <span class="muted">Mile {{ stop.mile_marker }} &middot; ${{ stop.price_per_gallon }}/gal</span><br>
+        {{ stop.gallons }} gal &middot; ${{ stop.cost }}
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="muted">No fuel stop needed: the trip fits in the starting tank.</p>
+    {% endif %}
+  </aside>
+  <div id="map"></div>
+  {{ plan.route|json_script:"route-data" }}
+  {{ map_config|json_script:"map-config" }}
+  <script src="{{ leaflet.js_url }}"{% if leaflet.js_integrity %} integrity="{{ leaflet.js_integrity }}" crossorigin="anonymous"{% endif %}></script>
+  <script {% csp_nonce_attr %}>
+    const route = JSON.parse(document.getElementById("route-data").textContent);
+    const config = JSON.parse(document.getElementById("map-config").textContent);
+    const map = L.map("map");
+    L.tileLayer(config.tile_url, {
+      maxZoom: config.tile_max_zoom,
+      attribution: config.tile_attribution,
+    }).addTo(map);
+    const colors = { start: "#1a7f37", finish: "#b42318", fuel_stop: "#b54708" };
+    const describe = (p) => {
+      const lines = [document.createElement("strong")];
+      lines[0].textContent = p.kind === "fuel_stop" ? `${p.order}. ${p.name}` : `${p.kind}: ${p.name}`;
+      const box = document.createElement("div");
+      box.append(lines[0]);
+      if (p.kind === "fuel_stop") {
+        for (const text of [`${p.city}, ${p.state}`, `$${p.price_per_gallon}/gal`, `${p.gallons} gal — $${p.cost}`]) {
+          box.append(document.createElement("br"), text);
+        }
+      }
+      return box;
+    };
+    const layer = L.geoJSON(route, {
+      style: (feature) => feature.properties.kind === "station_link"
+        ? { color: colors.fuel_stop, weight: 2, dashArray: "5 6" }
+        : { color: "#175cd3", weight: 4, opacity: 0.85 },
+      pointToLayer: (feature, latlng) => L.circleMarker(latlng, {
+        radius: 8, weight: 2, color: "#ffffff", fillOpacity: 1,
+        fillColor: colors[feature.properties.kind],
+      }),
+      onEachFeature: (feature, item) => {
+        if (feature.geometry.type === "Point") item.bindPopup(describe(feature.properties));
+      },
+    }).addTo(map);
+    const fit = () => { map.invalidateSize(); map.fitBounds(layer.getBounds(), { padding: [24, 24] }); };
+    fit();
+    window.addEventListener("load", fit);
+    // Each dashed line ends at the station's approximate (city-level) position. Those end
+    // markers would hide the stop dots on the overview, so they appear once zoomed in.
+    const stations = L.layerGroup();
+    for (const feature of route.features) {
+      const p = feature.properties;
+      if (p.kind !== "station_link") continue;
+      const [lon, lat] = feature.geometry.coordinates[1];
+      const note = document.createElement("div");
+      note.textContent = `${p.order}. ${p.name}: about ${p.detour_miles} mi off the route (approximate location)`;
+      L.circleMarker([lat, lon], { radius: 5, weight: 2, color: colors.fuel_stop, fillColor: "#ffffff", fillOpacity: 1 })
+        .bindPopup(note).addTo(stations);
+    }
+    const toggleStations = () => map.getZoom() >= config.station_marker_min_zoom ? stations.addTo(map) : stations.remove();
+    map.on("zoomend", toggleStations);
+    toggleStations();
+  </script>
+{% endif %}
+</body>
+</html>
